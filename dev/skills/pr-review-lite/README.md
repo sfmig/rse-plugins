@@ -25,10 +25,12 @@ Run these from inside the reviewed repo:
 | `… --pass N` | Adds comments to pass N instead of starting a new one |
 | `… --with-tests` | Shows the test files in the code review too |
 | `… --no-questions` | Starts the pass without the preloaded AI-suggested questions |
-| `/pr-review-lite answer` | Claude replies to the open threads from the most recent pass, in the comments file |
+| `/pr-review-lite answer` | Claude replies to the open threads from the most recent pass. Same as the page's **Ask Claude** button |
 | `/pr-review-lite extend` | Adds new commits of the PR branch to the atomic branch |
 
-To stop a review, use the page's **Stop** button. 
+To get replies without leaving the page, click **Ask Claude**. It needs the Claude Code session that started the review. The replies appear under your comments, and the review keeps running.
+
+To stop a review, use the page's **Stop** button.
 
 On a thread:
 
@@ -44,7 +46,8 @@ The folder is ignored locally, so it is never committed.
 | `overview.md` | Before and after the PR, plus one diagram. The review page opens on it |
 | `tests.md` | The steps of the tests review, with each file tagged `code:` or `test:`. The `test:` files are left out of the code review. Edit the tags to move a file between the two reviews |
 | `questions-code.json`, `questions-tests.json` | The preloaded questions |
-| `comments/` | One `comments.json` per pass |
+| `comments/` | One `comments.json` per pass, written only by the review. Claude's replies arrive in `replies.json` next to it, which the review folds in and deletes |
+| `events.log` | One line per start, Ask Claude click, reply and stop. Claude watches it |
 
 
 ## Under the hood
@@ -68,8 +71,8 @@ flowchart TD
     U --> RT["review.py tests<br/>tests next to their code"]:::script
     RT --> U
     U --> CM(["comments/code/pass-N<br/>comments/tests/pass-N"])
-    CM --> A["answer<br/>replies in comments.json"]:::agent
-    A --> RC
+    U -- Ask Claude --> A["answer<br/>replies.json"]:::agent
+    A -- replies in the open page --> U
     PR -. new commits .-> EX["extend<br/>atomic.py extend"]:::script
     EX -.-> AB
 

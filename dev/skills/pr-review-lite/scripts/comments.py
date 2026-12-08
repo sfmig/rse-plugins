@@ -183,6 +183,26 @@ class Pass:
         if changed:
             self.save()
 
+    def add_replies(self, replies):
+        """Append Claude's replies, [{"thread": id, "body": text}], to their open threads.
+        Returns ({thread id: [new messages]}, [skipped replies])."""
+        added, skipped = {}, []
+        threads = {t["id"]: t for t in self.data["threads"]}
+        for r in replies:
+            t = threads.get(r.get("thread"))
+            if t is None or not str(r.get("body", "")).strip():
+                skipped.append(r)
+                continue
+            stamp = now()
+            m = {"id": f"reply-{t['id']}-{len(t['messages'])}", "author": "Claude",
+                 "body": r["body"].strip(), "createdAt": stamp, "updatedAt": stamp}
+            t["messages"].append(m)
+            t["updatedAt"] = stamp
+            added.setdefault(t["id"], []).append(m)
+        if added:
+            self.save()
+        return added, skipped
+
     def pop(self, thread_id):
         for k in LISTS:
             for t in self.data[k]:

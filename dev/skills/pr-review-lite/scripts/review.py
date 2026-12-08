@@ -25,7 +25,10 @@ The package folder (pr-review/, or $PR_REVIEW_DIR) holds what it reads and write
   questions-code.json       preloaded questions, as difit threads
   questions-tests.json
   overview.md               shown first on the review page (Markdown and mermaid)
-  comments/<code|tests>/pass-N/comments.json   saved every second
+  comments/<code|tests>/pass-N/comments.json   saved every second (only review.py writes it)
+  comments/<code|tests>/pass-N/replies.json    Claude's replies, [{"thread": id, "body": ...}]:
+                            added to comments.json (and the open difit), then deleted
+  events.log                one line per event (START, ASK, STOP), for Claude to watch
 
 A review page opens in the browser: the items on the left, the chosen one in difit.
 Stop with the page's Stop button or Ctrl+C.
@@ -50,7 +53,7 @@ from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
-from urllib.request import urlopen
+from urllib.request import Request, urlopen
 
 import atomic
 from atomic import Branches, ensure_package, git, git_ok, guess_test, is_test, read_tests_md
@@ -318,6 +321,22 @@ class Difit:
         except OSError:
             return None
 
+    def push_replies(self, added):
+        """Add replies to their threads in the open difit, by thread id. The version makes
+        difit merge, not overwrite, if the reviewer changed something meanwhile; difit then
+        tells the page to reload its comments."""
+        try:
+            with urlopen(self.url + "/api/comments-json", timeout=2) as r:
+                data = json.load(r)
+            for t in data["threads"]:
+                ids = {m.get("id") for m in t["messages"]}
+                t["messages"] += [m for m in added.get(t["id"], []) if m["id"] not in ids]
+            body = json.dumps({"threads": data["threads"], "baseVersion": data.get("version")})
+            urlopen(Request(self.url + "/api/comments", body.encode(), method="POST",
+                            headers={"Content-Type": "application/json"}), timeout=2).close()
+        except OSError as e:
+            print(f"Note: could not show the replies in difit now ({e}); they are saved.")
+
     def stop(self):
         self.proc.terminate()    # no-op if difit already quit
         try:
@@ -340,6 +359,8 @@ class Review:
         )
         self.shown = None  # (item, Difit) on screen
         self.lock = threading.Lock()
+        self.asked = False  # the reviewer asked Claude, and no reply came yet
+        self.replies = comments.path.parent / "replies.json"
 
     def open(self, i):
         """Show item i in difit; return difit's url and the item's files."""
@@ -360,6 +381,35 @@ class Review:
             now = [d for d in now if not d["id"].startswith(LINK)]
             self.comments.apply(item.sha, item.name, difit.before, now)
             difit.before = {d["id"]: content(d["messages"]) for d in now}
+
+    def take_replies(self):
+        """Move Claude's replies from replies.json into the pass, and into the difit on
+        screen. A file Claude is still writing does not parse yet: try again next time."""
+        try:
+            replies = json.loads(self.replies.read_text())
+        except (OSError, ValueError):
+            return
+        if not isinstance(replies, list):
+            return
+        added, skipped = self.comments.add_replies(replies)
+        self.replies.unlink()
+        for r in skipped:
+            print(f"Note: reply to no open thread, skipped: {json.dumps(r)[:120]}")
+        if added and self.shown:
+            item, difit = self.shown
+            on_screen = {t["id"] for t, _ in self.comments.shown_on(item.sha, item.files)}
+            mine = {k: v for k, v in added.items() if k in on_screen}
+            if mine:
+                difit.push_replies(mine)
+        if added:
+            self.asked = False
+            event("REPLIED", self, f"{sum(map(len, added.values()))} replies")
+
+    def ask(self):
+        """The Ask Claude button: write an ASK event for Claude to answer the open threads."""
+        self.save()
+        self.asked = True
+        event("ASK", self, f"{len(self.comments.data['threads'])} open threads")
 
     def close(self):
         if self.shown:
@@ -388,6 +438,7 @@ class Review:
             "review": self.review,
             "mode": self.mode,
             "overview": (PACKAGE / "overview.md").exists(),
+            "asked": self.asked,
             "package": PACKAGE.name,
             "pass": self.pass_no,
             "others": others,
@@ -433,7 +484,7 @@ def open_in_editor(path, line):
 
 def serve(review, stopped):
     """The page's server: GET / (the page), GET /api/state, GET /api/overview (overview.md),
-    POST /api/open/N, POST /api/stop,
+    POST /api/open/N, POST /api/ask, POST /api/stop,
     GET /api/edit?file=F&line=L (opens the editor, from the page's file list; 204 No Content)."""
 
     class Handler(BaseHTTPRequestHandler):
@@ -479,6 +530,10 @@ def serve(review, stopped):
                     self.reply(review.open(int(m.group(1))))
                 except RuntimeError as e:
                     self.reply({"error": str(e)}, code=500)
+            elif self.path == "/api/ask":
+                with review.lock:
+                    review.ask()
+                self.reply({"ok": True})
             elif self.path == "/api/stop":
                 self.reply({"ok": True})
                 stopped.set()
@@ -499,6 +554,14 @@ def passes(folder):
         if d.name[5:].isdigit()
     }
 
+
+
+def event(kind, review, detail=""):
+    """Append one line to <package>/events.log: what Claude watches for the Ask Claude button."""
+    stamp = time.strftime("%Y-%m-%dT%H:%M:%S")
+    path = review.comments.path.relative_to(PACKAGE.parent)
+    with open(PACKAGE / "events.log", "a") as f:
+        f.write(f"{stamp} {kind} {review.review} pass {review.pass_no} {path} {detail}".rstrip() + "\n")
 
 
 def main():
@@ -581,12 +644,17 @@ def main():
     )
     if not os.environ.get("REVIEW_NO_BROWSER"):
         webbrowser.open(url)
-    while not stopped.wait(1):  # save the comments every second
+    event("START", review, url)
+    while True:  # save the comments every second, and take Claude's replies
         with review.lock:
             review.save()
+            review.take_replies()
+        if stopped.wait(1):
+            break
     with review.lock:
         review.close()
     httpd.shutdown()
+    event("STOP", review)
     print("Stopped. Comments saved.")
 
 

@@ -71,6 +71,8 @@
   button:hover { border-color: var(--muted); }
   button:disabled { opacity: .45; cursor: default; }
   #stop { color: var(--high); }
+  #ask { color: var(--accent); }
+  #ask.waiting { border-style: dashed; }
   .frame { position: relative; flex: 1; }
   iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; }
   .status { position: absolute; inset: 0; display: grid; place-items: center; color: var(--muted); white-space: pre-wrap; }
@@ -116,6 +118,7 @@
     <span class="message" id="message"></span>
     <button id="prev" title="Previous (Alt+↑)">‹ Prev</button>
     <button id="next" title="Next (Alt+↓)">Next ›</button>
+    <button id="ask" title="Ask Claude to reply to the open threads. Needs the Claude Code session that started this review">Ask Claude</button>
     <button id="stop" title="Save the comments and stop the review">Stop review</button>
   </div>
   <div class="frame">
@@ -193,6 +196,8 @@ function render() {
     $("message").title = it.detail ? `${it.title}\n\n${it.detail}` : it.title;
   }
   $("prev").disabled = current <= (state.overview ? -1 : 0);
+  $("ask").textContent = state.asked ? "Claude is replying…" : "Ask Claude";
+  $("ask").classList.toggle("waiting", state.asked);
   $("next").disabled = current >= state.items.length - 1;
   document.title = it ? `${it.number}. ${it.title} · ${state.review} review` : "PR review";
 }
@@ -299,6 +304,10 @@ const toggleSidebar = () => setSidebar(!document.body.classList.contains("noside
 $("toggle").onclick = toggleSidebar;
 $("prev").onclick = () => show(current - 1);
 $("next").onclick = () => show(current + 1);
+$("ask").onclick = async () => {
+  await api("/api/ask", "POST").catch(() => {});
+  refresh();
+};
 $("stop").onclick = async () => {
   if (!confirm("Save the comments and stop the review?")) return;
   await api("/api/stop", "POST").catch(() => {});

@@ -16,7 +16,7 @@ Arguments: $ARGUMENTS
 - A branch, PR number or URL: the PR to review. None: the checked-out branch. If that is the main branch, ask which one.
 - A mode: `atomic` (default), `all` or `tests`. Pass it, and `--pass N`, `--with-tests`, `--no-questions`, to `review.py` as given.
 - `extend`: run `${CLAUDE_SKILL_DIR}/scripts/atomic.py extend`, report what it added, stop.
-- `answer`: answer the last pass's comments (*After a pass*), stop.
+- `answer`: answer the last pass's comments (*Answering comments*), stop.
 
 You map the PR and launch the review. The user judges the code: do not review the PR in the chat unless asked.
 
@@ -134,20 +134,34 @@ Run the review **in the background** (`run_in_background: true`), with the mode 
 ${CLAUDE_SKILL_DIR}/scripts/review.py [atomic | all | tests] [--pass N] [--with-tests] [--no-questions]
 ```
 
-It opens the review page in the browser and saves comments every second. If it fails to bind a port or start difit inside the sandbox, rerun it with the sandbox off. Read its first lines of output, then give the user:
+It opens the review page in the browser and saves comments every second. If it fails to bind a port or start difit inside the sandbox, rerun it with the sandbox off. Read its first lines of output.
+
+Then watch for the page's **Ask Claude** button with the Monitor tool. Use the absolute path of the package folder and `timeout_ms: 1800000`:
+
+```bash
+tail -n0 -F <repo>/pr-review/events.log | grep --line-buffered -E " (ASK|STOP) "
+```
+
+Re-arm the watch each time it expires, for as long as that `review.py` runs. Then give the user:
 
 - the review page URL, and the pass's comments file;
 - any `Note:` lines it printed;
-- what comes next: stop with the page's Stop button, then `/pr-review-lite tests` for the tests review, or `/pr-review-lite answer` to get replies.
+- how to get replies: click **Ask Claude** on the page, or type `/pr-review-lite answer`. The review keeps running either way;
+- what comes next: stop with the page's Stop button, then `/pr-review-lite tests` for the tests review.
 
-When the background run exits, say so in one line and offer to answer the comments.
+On each event:
 
-## After a pass
+- **`ASK`**: answer the pass named in the line (*Answering comments*). Say in one line in the chat that you replied.
+- **`STOP`**: stop the watch, and say in one line that the review stopped.
 
-The comments are in `pr-review/comments/<code|tests>/pass-N/comments.json`, the highest N being the last pass. To answer them:
+## Answering comments
 
-- Make sure no `review.py` is running: it saves every second and would overwrite your edits.
-- For each open thread in `threads`, append to its `messages`: `{"id": "reply-<thread id>-<n>", "author": "Claude", "body": "…", "createdAt": "<ISO time>", "updatedAt": "<ISO time>"}`. Conclusion first, then the reason, with `file:line`.
-- For a suggested change, say whether to accept it and why. Leave `resolved` and `deleted` as they are. Change no code.
+The comments are in `pr-review/comments/<code|tests>/pass-N/comments.json`; with no `ASK` line, answer the highest N. **Never edit `comments.json`**: only `review.py` writes it.
 
-Then relaunch that pass in the background so the user can read the replies: `review.py <mode> --pass N`. When the user asks you to implement resolved threads, confirm the branch first, then commit atomically on the PR branch.
+1. Read the open threads in `threads`, and skip any whose last message is already yours (`"author": "Claude"`).
+2. Write all your replies in one go to `replies.json`, in the same folder, as `[{"thread": "<thread id>", "body": "…"}]`:
+   - Put the conclusion first, then the reason, with `file:line`.
+   - For a suggested change, say whether to accept it and why. Change no code.
+3. If the review is running, `review.py` picks the file up within a second: it adds the replies to the pass, shows them in the open difit, and deletes the file. If the review is not running, the next run of that pass picks it up (`review.py <mode> --pass N`).
+
+When the user asks you to implement resolved threads, confirm the branch first, then commit atomically on the PR branch.
